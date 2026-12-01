@@ -57,7 +57,7 @@ Copied events should probably have a new owner
 void WorldSession::HandleCalendarGetCalendar(WorldPackets::Calendar::CalendarGetCalendar& /*calendarGetCalendar*/)
 {
     ObjectGuid guid = _player->GetGUID();
-    TC_LOG_DEBUG("network", "CMSG_CALENDAR_GET_CALENDAR [{}]", guid.ToString());
+    TC_LOG_DEBUG("network", "CMSG_CALENDAR_GET [{}]", guid.ToString());
 
     time_t currTime = GameTime::GetGameTime();
 
@@ -103,8 +103,8 @@ void WorldSession::HandleCalendarGetCalendar(WorldPackets::Calendar::CalendarGet
                 InstanceSave const* save = itr->second.save;
                 WorldPackets::Calendar::CalendarSendCalendarRaidLockoutInfo& lockoutInfo = packet.RaidLockouts.emplace_back();
                 lockoutInfo.MapID = save->GetMapId();
-                lockoutInfo.DifficultyID = save->GetDifficulty();
-                lockoutInfo.ExpireTime = int32(std::max(save->GetResetTime() - currTime, SI64LIT(0)));
+                lockoutInfo.DifficultyID = save->GetDifficultyID();
+                lockoutInfo.ExpireTime = int32(std::max(save->GetResetTime() - currTime, time_t(SI64LIT(0))));
                 lockoutInfo.InstanceID = save->GetInstanceId();
             }
         }
@@ -112,22 +112,19 @@ void WorldSession::HandleCalendarGetCalendar(WorldPackets::Calendar::CalendarGet
 
     std::set<uint32> sentMaps;
 
-    ResetTimeByMapDifficultyMap const& resets = sInstanceSaveMgr->GetResetTimeMap();
-    for (ResetTimeByMapDifficultyMap::const_iterator itr = resets.begin(); itr != resets.end(); ++itr)
+    for (auto [key, resetTime] : sInstanceSaveMgr->GetResetTimeMap())
     {
-        uint32 mapId = PAIR32_LOPART(itr->first);
-        if (sentMaps.find(mapId) != sentMaps.end())
+        uint32 mapId = key.first;
+        if (!sentMaps.insert(mapId).second)
             continue;
 
         MapEntry const* mapEntry = sMapStore.LookupEntry(mapId);
         if (!mapEntry || !mapEntry->IsRaid())
             continue;
 
-        sentMaps.insert(mapId);
-
         WorldPackets::Calendar::CalendarSendCalendarRaidResetInfo& reset = packet.RaidResets.emplace_back();
         reset.MapID = mapId;
-        reset.Duration = itr->second - currTime;
+        reset.Duration = resetTime - currTime;
         reset.Offset = 0; // Never seen anything else in sniffs - still unknown
     }
 
@@ -465,7 +462,7 @@ void WorldSession::HandleCalendarEventInvite(WorldPackets::Calendar::CalendarInv
             return;
         }
 
-        GetQueryProcessor().AddCallback(CharacterDatabase.AsyncQuery(Trinity::StringFormat("SELECT 1 FROM character_social WHERE guid = {} AND friend = {} AND (cs.flags & {}) <> 0",
+        GetQueryProcessor().AddCallback(CharacterDatabase.AsyncQuery(Trinity::StringFormat("SELECT 1 FROM character_social WHERE guid = {} AND friend = {} AND (flags & {}) <> 0",
             characterInfo->Guid.GetCounter(), playerGuid.GetCounter(), SOCIAL_FLAG_IGNORED).c_str()))
             .WithCallback([inviteeGuid = characterInfo->Guid, inviteeTeam = Player::TeamForRace(characterInfo->Race), inviteeGuildId = characterInfo->GuildId, continuation = std::move(createInvite)](QueryResult result)
         {
@@ -652,7 +649,7 @@ void WorldSession::SendCalendarRaidLockoutAdded(InstanceSave const* save)
     calendarRaidLockoutAdded.InstanceID = save->GetInstanceId();
     calendarRaidLockoutAdded.ServerTime = *GameTime::GetWowTime();
     calendarRaidLockoutAdded.MapID = int32(save->GetMapId());
-    calendarRaidLockoutAdded.DifficultyID = save->GetDifficulty();
+    calendarRaidLockoutAdded.DifficultyID = save->GetDifficultyID();
     calendarRaidLockoutAdded.TimeRemaining = int32(save->GetResetTime() - GameTime::GetGameTime());
     SendPacket(calendarRaidLockoutAdded.Write());
 }
@@ -662,7 +659,7 @@ void WorldSession::SendCalendarRaidLockoutRemoved(InstanceSave const* save)
     WorldPackets::Calendar::CalendarRaidLockoutRemoved calendarRaidLockoutRemoved;
     calendarRaidLockoutRemoved.InstanceID = save->GetInstanceId();
     calendarRaidLockoutRemoved.MapID = int32(save->GetMapId());
-    calendarRaidLockoutRemoved.DifficultyID = save->GetDifficulty();
+    calendarRaidLockoutRemoved.DifficultyID = save->GetDifficultyID();
     calendarRaidLockoutRemoved.TimeRemaining = int32(save->GetResetTime() - GameTime::GetGameTime());
     SendPacket(calendarRaidLockoutRemoved.Write());
 }
@@ -674,13 +671,13 @@ void WorldSession::SendCalendarRaidLockoutUpdated(InstanceSave const* save)
 
     ObjectGuid guid = _player->GetGUID();
     TC_LOG_DEBUG("network", "SMSG_CALENDAR_RAID_LOCKOUT_UPDATED [{}] Map: {}, Difficulty {}",
-        guid.ToString(), save->GetMapId(), static_cast<uint32>(save->GetDifficulty()));
+        guid.ToString(), save->GetMapId(), static_cast<uint32>(save->GetDifficultyID()));
 
     WorldPackets::Calendar::CalendarRaidLockoutUpdated calendarRaidLockoutUpdated;
     calendarRaidLockoutUpdated.ServerTime = *GameTime::GetWowTime();
     calendarRaidLockoutUpdated.MapID = save->GetMapId();
-    calendarRaidLockoutUpdated.DifficultyID = save->GetDifficulty();
+    calendarRaidLockoutUpdated.DifficultyID = save->GetDifficultyID();
     calendarRaidLockoutUpdated.OldTimeRemaining = 0;
-    calendarRaidLockoutUpdated.NewTimeRemaining = std::max(save->GetResetTime() - GameTime::GetGameTime(), SI64LIT(0));
+    calendarRaidLockoutUpdated.NewTimeRemaining = std::max(save->GetResetTime() - GameTime::GetGameTime(), time_t(SI64LIT(0)));
     SendPacket(calendarRaidLockoutUpdated.Write());
 }

@@ -81,42 +81,46 @@ enum GuildDefaultRanks
 
 enum GuildRankRights
 {
-    GR_RIGHT_EMPTY                      = 0x00000040,
-    GR_RIGHT_GCHATLISTEN                = GR_RIGHT_EMPTY | 0x00000001,
-    GR_RIGHT_GCHATSPEAK                 = GR_RIGHT_EMPTY | 0x00000002,
-    GR_RIGHT_OFFCHATLISTEN              = GR_RIGHT_EMPTY | 0x00000004,
-    GR_RIGHT_OFFCHATSPEAK               = GR_RIGHT_EMPTY | 0x00000008,
-    GR_RIGHT_INVITE                     = GR_RIGHT_EMPTY | 0x00000010,
-    GR_RIGHT_REMOVE                     = GR_RIGHT_EMPTY | 0x00000020,
-    GR_RIGHT_PROMOTE                    = GR_RIGHT_EMPTY | 0x00000080,
-    GR_RIGHT_DEMOTE                     = GR_RIGHT_EMPTY | 0x00000100,
-    GR_RIGHT_SETMOTD                    = GR_RIGHT_EMPTY | 0x00001000,
-    GR_RIGHT_EPNOTE                     = GR_RIGHT_EMPTY | 0x00002000,
-    GR_RIGHT_VIEWOFFNOTE                = GR_RIGHT_EMPTY | 0x00004000,
-    GR_RIGHT_EOFFNOTE                   = GR_RIGHT_EMPTY | 0x00008000,
-    GR_RIGHT_MODIFY_GUILD_INFO          = GR_RIGHT_EMPTY | 0x00010000,
+    GR_RIGHT_NONE                       = 0x00000000,
+    GR_RIGHT_GCHATLISTEN                = 0x00000001,
+    GR_RIGHT_GCHATSPEAK                 = 0x00000002,
+    GR_RIGHT_OFFCHATLISTEN              = 0x00000004,
+    GR_RIGHT_OFFCHATSPEAK               = 0x00000008,
+    GR_RIGHT_INVITE                     = 0x00000010,
+    GR_RIGHT_REMOVE                     = 0x00000020,
+    GR_RIGHT_LEAVE                      = 0x00000040,
+    GR_RIGHT_PROMOTE                    = 0x00000080,
+    GR_RIGHT_DEMOTE                     = 0x00000100,
+    GR_RIGHT_UNK_200                    = 0x00000200,
+    GR_RIGHT_UNK_400                    = 0x00000400,
+    GR_RIGHT_UNK_800                    = 0x00000800,
+    GR_RIGHT_SETMOTD                    = 0x00001000,
+    GR_RIGHT_EPNOTE                     = 0x00002000,
+    GR_RIGHT_VIEWOFFNOTE                = 0x00004000,
+    GR_RIGHT_EOFFNOTE                   = 0x00008000,
+    GR_RIGHT_MODIFY_GUILD_INFO          = 0x00010000,
     GR_RIGHT_WITHDRAW_GOLD_LOCK         = 0x00020000,                   // remove money withdraw capacity
     GR_RIGHT_WITHDRAW_REPAIR            = 0x00040000,                   // withdraw for repair
     GR_RIGHT_WITHDRAW_GOLD              = 0x00080000,                   // withdraw gold
     GR_RIGHT_CREATE_GUILD_EVENT         = 0x00100000,                   // wotlk
-    GR_RIGHT_ALL                        = 0x001DF1FF
+    GR_RIGHT_ALL                        = 0x001DFFFF
 };
 
 enum GuildCommandType
 {
-    GUILD_COMMAND_CREATE                = 0,
-    GUILD_COMMAND_INVITE                = 1,
-    GUILD_COMMAND_QUIT                  = 3,
-    GUILD_COMMAND_ROSTER                = 5,
-    GUILD_COMMAND_PROMOTE               = 6,
-    GUILD_COMMAND_DEMOTE                = 7,
-    GUILD_COMMAND_REMOVE                = 8,
+    GUILD_COMMAND_CREATE_GUILD          = 0,
+    GUILD_COMMAND_INVITE_PLAYER         = 1,
+    GUILD_COMMAND_LEAVE_GUILD           = 3,
+    GUILD_COMMAND_GET_ROSTER            = 5,
+    GUILD_COMMAND_PROMOTE_PLAYER        = 6,
+    GUILD_COMMAND_DEMOTE_PLAYER         = 7,
+    GUILD_COMMAND_REMOVE_PLAYER         = 8,
     GUILD_COMMAND_CHANGE_LEADER         = 10,
     GUILD_COMMAND_EDIT_MOTD             = 11,
     GUILD_COMMAND_GUILD_CHAT            = 13,
     GUILD_COMMAND_FOUNDER               = 14,
     GUILD_COMMAND_CHANGE_RANK           = 16,
-    GUILD_COMMAND_PUBLIC_NOTE           = 19,
+    GUILD_COMMAND_EDIT_PUBLIC_NOTE      = 19,
     GUILD_COMMAND_VIEW_TAB              = 21,
     GUILD_COMMAND_MOVE_ITEM             = 22,
     GUILD_COMMAND_REPAIR                = 25,
@@ -313,8 +317,8 @@ class TC_GAME_API Guild
                 std::string GetPublicNote() const { return m_publicNote; }
                 std::string GetOfficerNote() const { return m_officerNote; }
                 uint8 GetClass() const { return m_class; }
-                uint8 GetLevel() const { return m_level; }
                 uint8 GetGender() const { return m_gender; }
+                uint8 GetLevel() const { return m_level; }
                 uint8 GetFlags() const { return m_flags; }
                 uint32 GetZoneId() const { return m_zoneId; }
                 bool IsOnline() const { return (m_flags & GUILDMEMBER_STATUS_ONLINE); }
@@ -465,8 +469,8 @@ class TC_GAME_API Guild
         class RankInfo
         {
             public:
-                RankInfo(): m_guildId(0), m_rankId(GUILD_RANK_NONE), m_rights(GR_RIGHT_EMPTY), m_bankMoneyPerDay(0) { }
-                RankInfo(ObjectGuid::LowType guildId) : m_guildId(guildId), m_rankId(GUILD_RANK_NONE), m_rights(GR_RIGHT_EMPTY), m_bankMoneyPerDay(0) { }
+                RankInfo(): m_guildId(0), m_rankId(GUILD_RANK_NONE), m_rights(GR_RIGHT_NONE), m_bankMoneyPerDay(0) { }
+                RankInfo(ObjectGuid::LowType guildId) : m_guildId(guildId), m_rankId(GUILD_RANK_NONE), m_rights(GR_RIGHT_NONE), m_bankMoneyPerDay(0) { }
                 RankInfo(ObjectGuid::LowType guildId, uint8 rankId, std::string_view name, uint32 rights, uint32 money) :
                     m_guildId(guildId), m_rankId(rankId), m_name(name), m_rights(rights),
                     m_bankMoneyPerDay(rankId != GR_GUILDMASTER ? money : GUILD_WITHDRAW_MONEY_UNLIMITED) { }
@@ -501,7 +505,6 @@ class TC_GAME_API Guild
 
             private:
                 ObjectGuid::LowType m_guildId;
-
                 uint8  m_rankId;
                 std::string m_name;
                 uint32 m_rights;
@@ -641,7 +644,6 @@ class TC_GAME_API Guild
         std::string const& GetName() const { return m_name; }
         std::string const& GetMOTD() const { return m_motd; }
         std::string const& GetInfo() const { return m_info; }
-        uint32 GetMemberCount() const { return m_members.size(); }
         time_t GetCreatedDate() const { return m_createdDate; }
         uint64 GetBankMoney() const { return m_bankMoney; }
 
@@ -653,9 +655,9 @@ class TC_GAME_API Guild
         void HandleSetMOTD(WorldSession* session, std::string_view motd);
         void HandleSetInfo(WorldSession* session, std::string_view info);
         void HandleSetEmblem(WorldSession* session, EmblemInfo const& emblemInfo);
-        void HandleSetLeader(WorldSession* session, std::string_view name);
+        void HandleSetNewGuildMaster(WorldSession* session, std::string_view name);
         void HandleSetBankTabInfo(WorldSession* session, uint8 tabId, std::string_view name, std::string_view icon);
-        void HandleSetMemberNote(WorldSession* session, std::string_view name, std::string_view note, bool officer);
+        void HandleSetMemberNote(WorldSession* session, std::string_view note, std::string_view name, bool isPublic);
         void HandleSetRankInfo(WorldSession* session, uint8 rankId, std::string_view name, uint32 rights, uint32 moneyPerDay, std::array<GuildBankRightsAndSlots, GUILD_BANK_MAX_TABS> const& rightsAndSlots);
         void HandleBuyBankTab(WorldSession* session, uint8 tabId);
         void HandleInviteMember(WorldSession* session, std::string_view name);
@@ -669,7 +671,7 @@ class TC_GAME_API Guild
         void HandleMemberDepositMoney(WorldSession* session, uint32 amount);
         bool HandleMemberWithdrawMoney(WorldSession* session, uint32 amount, bool repair = false);
         void HandleMemberLogout(WorldSession* session);
-        void HandleDisband(WorldSession* session);
+        void HandleDelete(WorldSession* session);
 
         void UpdateMemberData(Player* player, uint8 dataid, uint32 value);
         void OnPlayerStatusChange(Player* player, uint32 flag, bool state);
@@ -678,12 +680,19 @@ class TC_GAME_API Guild
         void SendInfo(WorldSession* session) const;
         void SendEventLog(WorldSession* session) const;
         void SendBankLog(WorldSession* session, uint8 tabId) const;
-        void SendBankTabsInfo(WorldSession* session, bool showTabs = false) const;
+        void SendBankList(WorldSession* session = nullptr, uint8 tabId = 0, bool fullUpdate = false, SlotIds* slots = nullptr) const;
         void SendBankTabData(WorldSession* session, uint8 tabId, bool sendAllSlots) const;
         void SendBankTabText(WorldSession* session, uint8 tabId) const;
         void SendPermissions(WorldSession* session) const;
         void SendMoneyInfo(WorldSession* session) const;
         void SendLoginInfo(WorldSession* session);
+
+        // Send events
+        void SendEventBankMoneyChanged() const;
+        void SendEventMOTD(WorldSession* session, bool broadcast = false) const;
+        void SendEventNewLeader(Member* newLeader, Member* oldLeader) const;
+        void SendEventPlayerLeft(Member const* leaver, Member const* remover = nullptr, bool isRemoved = false) const;
+        void SendEventPresenceChanged(WorldSession* session, bool loggedOn, bool broadcast = false) const;
 
         // Load from DB
         bool LoadFromDB(Field* fields);
@@ -717,6 +726,8 @@ class TC_GAME_API Guild
         bool AddMember(CharacterDatabaseTransaction trans, ObjectGuid guid, uint8 rankId = GUILD_RANK_NONE);
         bool DeleteMember(CharacterDatabaseTransaction trans, ObjectGuid guid, bool isDisbanding = false, bool isKicked = false);
         bool ChangeMemberRank(CharacterDatabaseTransaction trans, ObjectGuid guid, uint8 newRank);
+        bool IsMember(ObjectGuid guid) const;
+        uint32 GetMembersCount() const { return uint32(m_members.size()); }
         uint64 GetMemberAvailableMoneyForRepairItems(ObjectGuid guid) const;
 
         // Bank
@@ -726,6 +737,7 @@ class TC_GAME_API Guild
         // Bank tabs
         void SetBankTabText(uint8 tabId, std::string_view text);
 
+        EmblemInfo const& GetEmblemInfo() const { return m_emblemInfo; }
         void ResetTimes();
 
         Trinity::unique_weak_ptr<Guild> GetWeakPtr() const { return m_weakRef; }
@@ -744,7 +756,7 @@ class TC_GAME_API Guild
         uint64 m_bankMoney;
 
         std::vector<RankInfo> m_ranks;
-        std::unordered_map<uint32, Member> m_members;
+        std::unordered_map<ObjectGuid, Member> m_members;
         std::vector<BankTab> m_bankTabs;
 
         // These are actually ordered lists. The first element is the oldest entry.
@@ -767,13 +779,13 @@ class TC_GAME_API Guild
 
         inline Member const* GetMember(ObjectGuid guid) const
         {
-            auto itr = m_members.find(guid.GetCounter());
+            auto itr = m_members.find(guid);
             return (itr != m_members.end()) ? &itr->second : nullptr;
         }
 
         inline Member* GetMember(ObjectGuid guid)
         {
-            auto itr = m_members.find(guid.GetCounter());
+            auto itr = m_members.find(guid);
             return (itr != m_members.end()) ? &itr->second : nullptr;
         }
 
@@ -799,7 +811,7 @@ class TC_GAME_API Guild
         bool _IsLeader(Player* player) const;
         void _DeleteBankItems(CharacterDatabaseTransaction trans, bool removeItemsFromDB = false);
         bool _ModifyBankMoney(CharacterDatabaseTransaction trans, uint64 amount, bool add);
-        void _SetLeaderGUID(Member& pLeader);
+        void _SetLeader(CharacterDatabaseTransaction trans, Member& leader);
 
         void _SetRankBankMoneyPerDay(uint8 rankId, uint32 moneyPerDay);
         void _SetRankBankTabRightsAndSlots(uint8 rankId, GuildBankRightsAndSlots rightsAndSlots, bool saveToDB = true);
@@ -822,11 +834,8 @@ class TC_GAME_API Guild
         void _MoveItems(MoveItemData* pSrc, MoveItemData* pDest, uint32 splitedAmount);
         bool _DoItemsMove(MoveItemData* pSrc, MoveItemData* pDest, bool sendError, uint32 splitedAmount = 0);
 
-        void _SendBankContent(WorldSession* session, uint8 tabId, bool sendAllSlots) const;
-        void _SendBankMoneyUpdate(WorldSession* session) const;
         void _SendBankContentUpdate(MoveItemData* pSrc, MoveItemData* pDest) const;
         void _SendBankContentUpdate(uint8 tabId, SlotIds slots) const;
-        void _SendBankList(WorldSession* session = nullptr, uint8 tabId = 0, bool sendFullSlots = false, SlotIds* slots = nullptr) const;
 
         void _BroadcastEvent(GuildEvents guildEvent, ObjectGuid guid, Optional<std::string_view> param1 = {}, Optional<std::string_view> param2 = {}, Optional<std::string_view> param3 = {}) const;
 };

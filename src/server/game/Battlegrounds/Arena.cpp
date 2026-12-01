@@ -18,6 +18,7 @@
 #include "Arena.h"
 #include "ArenaScore.h"
 #include "ArenaTeamMgr.h"
+#include "BattlegroundPackets.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -25,37 +26,24 @@
 #include "WorldSession.h"
 #include "WorldStatePackets.h"
 
-void ArenaScore::AppendToPacket(WorldPacket& data)
+//npcbot
+#include "Creature.h"
+//end npcbot
+
+void ArenaScore::AppendToPacket(WorldPackets::Battleground::PVPLogData_Player& playerData)
 {
-    data << uint64(PlayerGuid);
+    playerData.PlayerGUID = PlayerGuid;
 
-    data << uint32(KillingBlows);
-    data << uint8(TeamId);
-    data << uint32(DamageDone);
-    data << uint32(HealingDone);
+    playerData.Kills = KillingBlows;
+    playerData.HonorOrFaction = TeamId;
+    playerData.DamageDone = DamageDone;
+    playerData.HealingDone = HealingDone;
 
-    BuildObjectivesBlock(data);
+    BuildObjectivesBlock(playerData);
 }
 
-void ArenaScore::BuildObjectivesBlock(WorldPacket& data)
+void ArenaScore::BuildObjectivesBlock(WorldPackets::Battleground::PVPLogData_Player& /*playerData*/)
 {
-    data << uint32(0); // Objectives Count
-}
-
-void ArenaTeamScore::BuildRatingInfoBlock(WorldPacket& data)
-{
-    uint32 ratingLost = std::abs(std::min(RatingChange, 0));
-    uint32 ratingWon = std::max(RatingChange, 0);
-
-    // should be old rating, new rating, and client will calculate rating change itself
-    data << uint32(ratingLost);
-    data << uint32(ratingWon);
-    data << uint32(MatchmakerRating);
-}
-
-void ArenaTeamScore::BuildTeamInfoBlock(WorldPacket& data)
-{
-    data << TeamName;
 }
 
 Arena::Arena()
@@ -76,7 +64,7 @@ void Arena::AddPlayer(Player* player)
     bool const isInBattleground = IsPlayerInBattleground(player->GetGUID());
     Battleground::AddPlayer(player);
     if (!isInBattleground)
-        PlayerScores[player->GetGUID().GetCounter()] = new ArenaScore(player->GetGUID(), player->GetBGTeam());
+        PlayerScores[player->GetGUID()] = new ArenaScore(player->GetGUID(), player->GetBGTeam());
 
     if (player->GetBGTeam() == ALLIANCE)        // gold
     {
@@ -96,6 +84,25 @@ void Arena::AddPlayer(Player* player)
     UpdateArenaWorldState();
 }
 
+//npcbot
+void Arena::AddBot(Creature* bot)
+{
+    ASSERT(bot->IsNPCBot() && !bot->IsFreeBot());
+
+    bool const isInBattleground = IsPlayerInBattleground(bot->GetGUID());
+    Battleground::AddBot(bot);
+
+    uint32 botteam = bot->GetBotOwner()->GetBGTeam();
+
+    if (!isInBattleground)
+        BotScores[bot->GetGUID()] = new ArenaScore(bot->GetGUID(), botteam);
+
+    //No flags - handled by AI
+
+    UpdateArenaWorldState();
+}
+//end npcbot
+
 void Arena::RemovePlayer(Player* /*player*/, ObjectGuid /*guid*/, uint32 /*team*/)
 {
     if (GetStatus() == STATUS_WAIT_LEAVE)
@@ -104,6 +111,17 @@ void Arena::RemovePlayer(Player* /*player*/, ObjectGuid /*guid*/, uint32 /*team*
     UpdateArenaWorldState();
     CheckWinConditions();
 }
+
+//npcbot
+void Arena::RemoveBot(ObjectGuid /*guid*/)
+{
+    if (GetStatus() == STATUS_WAIT_LEAVE)
+        return;
+
+    UpdateArenaWorldState();
+    CheckWinConditions();
+}
+//end npcbot
 
 void Arena::FillInitialWorldStates(WorldPackets::WorldState::InitWorldStates& packet)
 {
@@ -127,6 +145,33 @@ void Arena::HandleKillPlayer(Player* player, Player* killer)
     UpdateArenaWorldState();
     CheckWinConditions();
 }
+
+//npcbot
+void Arena::HandleBotKillPlayer(Creature* killer, Player* victim)
+{
+    if (GetStatus() != STATUS_IN_PROGRESS)
+        return;
+    Battleground::HandleBotKillPlayer(killer, victim);
+    UpdateArenaWorldState();
+    CheckWinConditions();
+}
+void Arena::HandleBotKillBot(Creature* killer, Creature* victim)
+{
+    if (GetStatus() != STATUS_IN_PROGRESS)
+        return;
+    Battleground::HandleBotKillBot(killer, victim);
+    UpdateArenaWorldState();
+    CheckWinConditions();
+}
+void Arena::HandlePlayerKillBot(Creature* victim, Player* killer)
+{
+    if (GetStatus() != STATUS_IN_PROGRESS)
+        return;
+    Battleground::HandlePlayerKillBot(victim, killer);
+    UpdateArenaWorldState();
+    CheckWinConditions();
+}
+//end npcbot
 
 void Arena::RemovePlayerAtLeave(ObjectGuid guid, bool transport, bool sendPacket)
 {
@@ -155,6 +200,35 @@ void Arena::RemovePlayerAtLeave(ObjectGuid guid, bool transport, bool sendPacket
     // remove player
     Battleground::RemovePlayerAtLeave(guid, transport, sendPacket);
 }
+
+//npcbot
+void Arena::RemoveBotAtLeave(ObjectGuid guid)
+{
+    //if (isRated() && GetStatus() == STATUS_IN_PROGRESS)
+    //{
+    //    BattlegroundBotMap::const_iterator itr = m_Bots.find(guid);
+    //    if (itr != m_Bots.end()) // check if the player was a participant of the match, or only entered through gm command (appear)
+    //    {
+    //        // if the player was a match participant, calculate rating
+    //        uint32 team = itr->second.Team;
+
+    //        ArenaTeam* winnerArenaTeam = sArenaTeamMgr->GetArenaTeamById(GetArenaTeamIdForTeam(GetOtherTeam(team)));
+    //        ArenaTeam* loserArenaTeam = sArenaTeamMgr->GetArenaTeamById(GetArenaTeamIdForTeam(team));
+
+    //        // left a rated match while the encounter was in progress, consider as loser
+    //        if (winnerArenaTeam && loserArenaTeam && winnerArenaTeam != loserArenaTeam)
+    //        {
+    //            if (Player* player = _GetPlayer(itr->first, itr->second.OfflineRemoveTime != 0, "Arena::RemovePlayerAtLeave"))
+    //                loserArenaTeam->MemberLost(player, GetArenaMatchmakerRating(GetOtherTeam(team)));
+    //            else
+    //                loserArenaTeam->OfflineMemberLost(guid, GetArenaMatchmakerRating(GetOtherTeam(team)));
+    //        }
+    //    }
+    //}
+
+    Battleground::RemoveBotAtLeave(guid);
+}
+//end npcbot
 
 void Arena::CheckWinConditions()
 {
@@ -217,7 +291,7 @@ void Arena::EndBattleground(uint32 winner)
 
                 if (sWorld->getBoolConfig(CONFIG_ARENA_LOG_EXTENDED_INFO))
                     for (auto const& score : PlayerScores)
-                        if (Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid(HighGuid::Player, score.first)))
+                        if (Player* player = ObjectAccessor::FindConnectedPlayer(score.first))
                         {
                             TC_LOG_DEBUG("bg.arena", "Statistics match Type: {} for {} (GUID: {}, Team: {}, IP: {}): {}",
                                 GetArenaType(), player->GetName(), score.first, player->GetArenaTeamId(GetArenaType() == 5 ? 2 : GetArenaType() == 3),

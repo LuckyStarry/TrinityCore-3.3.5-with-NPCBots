@@ -32,6 +32,10 @@
 #include "WorldStatePackets.h"
 #include <unordered_set>
 
+//npcbot
+#include "bot_InstanceEvents.h"
+//end npcbot
+
 enum EventIds
 {
     EVENT_PLAYERS_GUNSHIP_SPAWN     = 22663,
@@ -402,8 +406,8 @@ class instance_icecrown_citadel : public InstanceMapScript
                         break;
                     case NPC_ZAFOD_BOOMBOX:
                         if (GameObjectTemplate const* go = sObjectMgr->GetGameObjectTemplate(GO_THE_SKYBREAKER_A))
-                            if ((TeamInInstance == ALLIANCE && data->mapId == go->moTransport.mapID) ||
-                                (TeamInInstance == HORDE && data->mapId != go->moTransport.mapID))
+                            if ((TeamInInstance == ALLIANCE && int32(data->mapId) == go->moTransport.mapID) ||
+                                (TeamInInstance == HORDE && int32(data->mapId) != go->moTransport.mapID))
                                 return entry;
                         return 0;
                     case NPC_IGB_MURADIN_BRONZEBEARD:
@@ -1081,15 +1085,6 @@ class instance_icecrown_citadel : public InstanceMapScript
                     case DATA_ORB_WHISPERER_ACHIEVEMENT:
                         IsOrbWhispererEligible = data ? true : false;
                         break;
-                    case DATA_SINDRAGOSA_FROSTWYRMS:
-                        FrostwyrmGUIDs.insert(data);
-                        break;
-                    case DATA_SPINESTALKER:
-                        SpinestalkerTrash.insert(data);
-                        break;
-                    case DATA_RIMEFANG:
-                        RimefangTrash.insert(data);
-                        break;
                     case DATA_COLDFLAME_JETS:
                         ColdflameJetsState = data;
                         if (ColdflameJetsState == DONE)
@@ -1154,6 +1149,24 @@ class instance_icecrown_citadel : public InstanceMapScript
                                 nerubar->AI()->DoAction(ACTION_NERUBAR_FALL);
                         break;
                     }
+                    default:
+                        break;
+                }
+            }
+
+            void SetData64(uint32 type, uint64 data) override
+            {
+                switch (type)
+                {
+                    case DATA_SINDRAGOSA_FROSTWYRMS:
+                        FrostwyrmGUIDs.insert(data);
+                        break;
+                    case DATA_SPINESTALKER:
+                        SpinestalkerTrash.insert(data);
+                        break;
+                    case DATA_RIMEFANG:
+                        RimefangTrash.insert(data);
+                        break;
                     default:
                         break;
                 }
@@ -1413,6 +1426,11 @@ class instance_icecrown_citadel : public InstanceMapScript
                         }
                         case EVENT_QUAKE_SHATTER:
                         {
+                            //npcbot
+                            if (GameObject const* platform = instance->GetGameObject(ArthasPlatformGUID))
+                                FrozenThronePlatformDestructionEvent(this, platform->GetPosition())();
+                            //end npcbot
+
                             if (GameObject* platform = instance->GetGameObject(ArthasPlatformGUID))
                                 platform->SetDestructibleState(GO_DESTRUCTIBLE_DAMAGED);
                             if (GameObject* edge = instance->GetGameObject(FrozenThroneEdgeGUID))
@@ -1561,9 +1579,9 @@ class instance_icecrown_citadel : public InstanceMapScript
             Team TeamInInstance;
             uint32 ColdflameJetsState;
             uint32 UpperSpireTeleporterActiveState;
-            std::unordered_set<uint32> FrostwyrmGUIDs;
-            std::unordered_set<uint32> SpinestalkerTrash;
-            std::unordered_set<uint32> RimefangTrash;
+            std::unordered_set<ObjectGuid::LowType> FrostwyrmGUIDs;
+            std::unordered_set<ObjectGuid::LowType> SpinestalkerTrash;
+            std::unordered_set<ObjectGuid::LowType> RimefangTrash;
             uint32 BloodQuickeningState;
             uint32 HeroicAttempts;
             uint16 BloodQuickeningMinutes;

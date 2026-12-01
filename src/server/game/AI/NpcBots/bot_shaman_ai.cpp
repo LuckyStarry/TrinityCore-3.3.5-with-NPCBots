@@ -1,4 +1,6 @@
 #include "bot_ai.h"
+#include "botdatamgr.h"
+#include "botlogtraits.h"
 #include "botmgr.h"
 #include "bottext.h"
 #include "bottraits.h"
@@ -26,8 +28,8 @@ Unsummon elemental totems if Elementals are killed
 Aura application bug for bot in other subgroup, maybe caused by creatorGUID mismatch
 */
 
-#define MAX_WOLVES 2
-#define MAX_TOTEMS 4
+static constexpr uint8 MAX_WOLVES = 2;
+static constexpr uint8 MAX_TOTEMS = 4;
 
 enum ShamanBaseSpells
 {
@@ -249,17 +251,12 @@ enum BotTotemType : uint32
                                     BOT_TOTEM_MASK_MY_TOTEM_WATER | BOT_TOTEM_MASK_MY_TOTEM_AIR)
 };
 
-static const uint32 Shaman_spells_damage_arr[] =
+static const std::vector<uint32> Shaman_spells_damage
 { EARTH_SHOCK_1, FLAME_SHOCK_1, FROST_SHOCK_1, STORMSTRIKE_1, CHAIN_LIGHTNING_1, LAVA_BURST_1, LIGHTNING_BOLT_1,
 FIRE_NOVA_1, MAGMA_TOTEM_1, SEARING_TOTEM_1, LIGHTNING_SHIELD_1, THUNDERSTORM_1, EARTH_ELEMENTAL_TOTEM_1, FIRE_ELEMENTAL_TOTEM_1 };
-
-static const uint32 Shaman_spells_cc_arr[] =
-{ EARTHBIND_TOTEM_1, FROST_SHOCK_1, HEX_1, WIND_SHEAR_1 };
-
-static const uint32 Shaman_spells_heal_arr[] =
-{ EARTH_SHIELD_1, CHAIN_HEAL_1, LESSER_HEALING_WAVE_1, HEALING_WAVE_1, RIPTIDE_1, HEALING_STREAM_TOTEM_1 };
-
-static const uint32 Shaman_spells_support_arr[] =
+static const std::vector<uint32> Shaman_spells_cc{ EARTHBIND_TOTEM_1, FROST_SHOCK_1, HEX_1, WIND_SHEAR_1 };
+static const std::vector<uint32> Shaman_spells_heal{ EARTH_SHIELD_1, CHAIN_HEAL_1, LESSER_HEALING_WAVE_1, HEALING_WAVE_1, RIPTIDE_1, HEALING_STREAM_TOTEM_1 };
+static const std::vector<uint32> Shaman_spells_support
 { ANCESTRAL_SPIRIT_1, GHOST_WOLF_1, FERAL_SPIRIT_1, BLOODLUST_1, HEROISM_1, CURE_TOXINS_1, CLEANSE_SPIRIT_1,
 LIGHTNING_SHIELD_1, NATURES_SWIFTNESS_1, PURGE_1, REINCARNATION_1, SHAMANISTIC_RAGE_1, TIDAL_FORCE_1,
 /*WATER_BREATHING_1, */WATER_SHIELD_1, WATER_WALKING_1, /*ELEMENTAL_MASTERY_1, STONECLAW_TOTEM_1,*/
@@ -268,10 +265,13 @@ FIRE_RESISTANCE_TOTEM_1, FROST_RESISTANCE_TOTEM_1, NATURE_RESISTANCE_TOTEM_1, FL
 CLEANSING_TOTEM_1, MANA_SPRING_TOTEM_1, TOTEM_OF_WRATH_1, MANA_TIDE_TOTEM_1, TREMOR_TOTEM_1/*, TOTEMIC_RECALL_1,
 ROCKBITER_WEAPON_1, FLAMETONGUE_WEAPON_1, FROSTBRAND_WEAPON_1, WINDFURY_WEAPON_1, EARTHLIVING_WEAPON_1*/ };
 
-static const std::vector<uint32> Shaman_spells_damage(FROM_ARRAY(Shaman_spells_damage_arr));
-static const std::vector<uint32> Shaman_spells_cc(FROM_ARRAY(Shaman_spells_cc_arr));
-static const std::vector<uint32> Shaman_spells_heal(FROM_ARRAY(Shaman_spells_heal_arr));
-static const std::vector<uint32> Shaman_spells_support(FROM_ARRAY(Shaman_spells_support_arr));
+struct BotTotemParam
+{
+    BotTotemParam() = default;
+    uint32 _type{};
+    Position _pos;
+    float _effradius{};
+};
 
 class shaman_bot : public CreatureScript
 {
@@ -308,6 +308,13 @@ public:
         {
             _botclass = BOT_CLASS_SHAMAN;
 
+            mhEnchantExpireTimer = 1;
+            ohEnchantExpireTimer = 1;
+            mhEnchant = 0;
+            ohEnchant = 0;
+            needChooseMHEnchant = true;
+            needChooseOHEnchant = true;
+
             InitUnitFlags();
         }
 
@@ -340,11 +347,11 @@ public:
             GetInPosition(force, u);
         }
 
-        void JustEnteredCombat(Unit* u) override { TotemsCheckTimer = 0; bot_ai::JustEnteredCombat(u); }
+        void JustEnteredCombat(Unit* u) override { TotemsCheckTimer = 0; canTremor = false; bot_ai::JustEnteredCombat(u); }
         void KilledUnit(Unit* u) override { bot_ai::KilledUnit(u); }
         void EnterEvadeMode(EvadeReason why = EVADE_REASON_OTHER) override { bot_ai::EnterEvadeMode(why); }
         void MoveInLineOfSight(Unit* u) override { bot_ai::MoveInLineOfSight(u); }
-        void JustDied(Unit* u) override { UnsummonAll(); removeShapeshiftForm(); bot_ai::JustDied(u); }
+        void JustDied(Unit* u) override { UnsummonAll(false); removeShapeshiftForm(); bot_ai::JustDied(u); }
 
         bool removeShapeshiftForm() override
         {
@@ -384,7 +391,7 @@ public:
             //environment conditions
             Unit const* u = me->GetVictim();
             Creature const* cre = u ? u->ToCreature() : nullptr;
-            if (!(u && (u->GetHealth() > me->GetMaxHealth() * 10 || u->GetTypeId() == TYPEID_PLAYER ||
+            if (!(u && (u->GetHealth() > me->GetMaxHealth() * 10 || u->IsPlayer() ||
                 (cre && (cre->IsDungeonBoss() || cre->isWorldBoss())) ||
                 me->getAttackers().size() + master->getAttackers().size() >= 8)))
                 return;
@@ -392,11 +399,10 @@ public:
             //BLOODLUST = GetSpell(BLOODLUST); //not ranked
 
             uint32 sateSpell = (me->GetRaceMask() & RACEMASK_ALLIANCE) ? EXHAUSTION_AURA : SATED_AURA;
-            Unit::AuraEffectList const& dummies = me->GetAuraEffectsByType(SPELL_AURA_DUMMY);
-            for (Unit::AuraEffectList::const_iterator itr = dummies.begin(); itr != dummies.end(); ++itr)
+            for (AuraEffect const* aeff : me->GetAuraEffectsByType(SPELL_AURA_DUMMY))
             {
-                if ((*itr)->GetEffIndex() != 0) continue;
-                SpellInfo const* spellInfo = (*itr)->GetSpellInfo();
+                if (aeff->GetEffIndex() != 0) continue;
+                SpellInfo const* spellInfo = aeff->GetSpellInfo();
                 if (spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC || spellInfo->SpellIconID != 44) continue;
                 if (spellInfo->Id == sateSpell)
                     return; //can't cast my type of bloodlust
@@ -415,7 +421,7 @@ public:
             TotemsCheckTimer = urand(1500, 2000) + (!IAmFree() ? 100 * master->GetNpcBotsCount() / 2 : 0);
 
             //Unsummon
-            for (uint8 i = 0; i != MAX_TOTEMS; ++i)
+            for (auto i : NPCBots::index_array<uint8, MAX_TOTEMS>)
             {
                 if (_totems[i].first != ObjectGuid::Empty &&
                     (!master->IsAlive() || master->GetDistance(_totems[i].second._pos) > _totems[i].second._effradius) &&
@@ -425,7 +431,7 @@ public:
                     if (!me->GetVictim()/* && GetManaPCT(me) < 90*/ && IsSpellReady(TOTEMIC_RECALL_1, diff))
                     {
                         uint8 count = 0;
-                        for (uint8 j = 0; j != MAX_TOTEMS; ++j)
+                        for (auto j : NPCBots::index_array<uint8, MAX_TOTEMS>)
                         {
                             if (j == i || _totems[j].first == ObjectGuid::Empty) continue;
                             if (me->GetDistance(_totems[j].second._pos) > 20.f)
@@ -440,13 +446,13 @@ public:
                     Unit* to = ObjectAccessor::GetUnit(*me, _totems[i].first);
                     if (!to)
                     {
-                        TC_LOG_ERROR("entities.player", "{} has unexpectingly lost totem in slot {}!", me->GetName(), i);
+                        BOT_LOG_ERROR("entities.player", "{} has unexpectingly lost totem in slot {}!", me->GetName(), i);
                         _totems[i].first = ObjectGuid::Empty;
                         continue;
                     }
                     to->ToTotem()->UnSummon();
                     //reset summon check timer;
-                    TotemTimer[i] = 0;
+                    _totemTimers[i] = 0;
                 }
             }
             //global cooldown is not performed below, intead there is a special condition for Calls
@@ -464,22 +470,43 @@ public:
 
             //EARTH
             //EARTHsituative1 : tremor
-            if (TotemTimer[T_EARTH] <= diff && me->IsInCombat() && !IAmFree() &&
+            if (_totemTimers[T_EARTH] <= diff && me->IsInCombat() && !IAmFree() &&
                 IsSpellReady(TREMOR_TOTEM_1, diff, false) && _totems[T_EARTH].second._type != BOT_TOTEM_TREMOR)
             {
-                //Tremor no cd, party members only
-                uint8 count = 0;
-                for (Unit const* member : members)
+                //Tremor no cd
+                if (Unit const* victim = me->GetVictim())
                 {
-                    if (me->GetMap() != member->FindMap() || !member->InSamePhase(me) ||
-                        !member->IsAlive() || me->GetDistance(member) > 20 ||
-                        (member->IsPlayer() ? member->ToPlayer()->GetSubGroup() : member->ToCreature()->GetSubGroup()) != subgr ||
-                        (member->IsNPCBot() && member->ToCreature()->IsTempBot()) ||
-                        !member->HasAuraWithMechanic((1<<MECHANIC_CHARM)|(1<<MECHANIC_FEAR)|(1<<MECHANIC_SLEEP)))
-                        continue;
-                    ++count;
+                    if (Spell const* vspell = victim->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+                    {
+                        if (vspell->m_targets.GetUnitTargetGUID() == me->GetGUID())
+                        {
+                            SpellInfo const* vspellInfo = vspell->GetSpellInfo();
+                            static const std::array<uint32, 3> TremorMechanics = { MECHANIC_FEAR, MECHANIC_CHARM, MECHANIC_SLEEP };
+                            static const auto is_tremor_effect = [](SpellEffectInfo const& effect) {  return effect.IsAura(SPELL_AURA_MOD_FEAR) || effect.IsAura(SPELL_AURA_MOD_CHARM); };
+                            if (std::ranges::find(TremorMechanics, vspellInfo->Mechanic) != TremorMechanics.cend() ||
+                                std::ranges::any_of(vspellInfo->_effects, is_tremor_effect))
+                            {
+                                canTremor = true;
+                            }
+                        }
+                    }
                 }
-                if (count >= (1 + 1*(!!(mask & BOT_TOTEM_MASK_MY_TOTEM_EARTH))))
+                if (!canTremor)
+                {
+                    uint8 count = 0;
+                    for (Unit const* member : members)
+                    {
+                        if (me->GetMap() != member->FindMap() || !member->InSamePhase(me) ||
+                            !member->IsAlive() || me->GetDistance(member) > 20 ||
+                            (member->IsPlayer() ? member->ToPlayer()->GetSubGroup() : member->ToCreature()->GetSubGroup()) != subgr ||
+                            (member->IsNPCBot() && member->ToCreature()->IsTempBot()) ||
+                            !member->HasAuraWithMechanic((1u<<MECHANIC_CHARM)|(1u<<MECHANIC_FEAR)|(1u<<MECHANIC_SLEEP)))
+                            continue;
+                        ++count;
+                    }
+                    canTremor = count >= (1 + 1*(!!(mask & BOT_TOTEM_MASK_MY_TOTEM_EARTH)));
+                }
+                if (canTremor)
                 {
                     if (doCast(me, GetSpell(TREMOR_TOTEM_1), CotE ? TRIGGERED_CAST_DIRECTLY : TRIGGERED_NONE))
                         if (!CotE)
@@ -490,7 +517,7 @@ public:
                     SetSpellCooldown(TREMOR_TOTEM_1, 3000); //fail
             }
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_EARTH) && TotemTimer[T_EARTH] <= diff && me->IsInCombat())
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_EARTH) && _totemTimers[T_EARTH] <= diff && me->IsInCombat())
             {
                 //EARTHsituative2 : earthbind
                 if (GetSpell(EARTHBIND_TOTEM_1)/* && _totems[T_EARTH].second.type != BOT_TOTEM_EARTHBIND*/)
@@ -529,7 +556,7 @@ public:
                 }
             }
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_EARTH) && TotemTimer[T_EARTH] <= diff && me->IsInCombat())
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_EARTH) && _totemTimers[T_EARTH] <= diff && me->IsInCombat())
             {
                 //EARTHmain : strength of earth
                 uint32 SoE = GetSpell(STRENGTH_OF_EARTH_TOTEM_1); //tripple check
@@ -556,7 +583,7 @@ public:
 
             //FIRE
             //FIREsituative1 : magma
-            if (TotemTimer[T_FIRE] <= diff && me->IsInCombat() && !IAmFree() && HasRole(BOT_ROLE_DPS) &&
+            if (_totemTimers[T_FIRE] <= diff && me->IsInCombat() && !IAmFree() && HasRole(BOT_ROLE_DPS) &&
                 GetSpell(MAGMA_TOTEM_1)/* && _totems[T_FIRE].second.type != BOT_TOTEM_MAGMA*/)
             {
                 //magma no cd 8 yd, 2 sec delay before first tick
@@ -590,7 +617,7 @@ public:
                 }
             }
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_FIRE) && me->IsInCombat() && TotemTimer[T_FIRE] <= diff)
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_FIRE) && me->IsInCombat() && _totemTimers[T_FIRE] <= diff)
             {
                 //FIREMain : wrath or flametongue no cd
                 //aura is exclusive so check mask
@@ -622,7 +649,7 @@ public:
                 //}
             }
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_FIRE) && me->IsInCombat() && TotemTimer[T_FIRE] <= diff)
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_FIRE) && me->IsInCombat() && _totemTimers[T_FIRE] <= diff)
             {
                 //FIRElastresort : frostres (3 shamans of same level req)
                 uint32 frostRes = GetSpell(FROST_RESISTANCE_TOTEM_1);
@@ -637,7 +664,7 @@ public:
 
             //WATER
             //WATERsituative1 : manatide
-            if (TotemTimer[T_WATER] <= diff && me->IsInCombat() && !IAmFree() &&
+            if (_totemTimers[T_WATER] <= diff && me->IsInCombat() && !IAmFree() &&
                 IsSpellReady(MANA_TIDE_TOTEM_1, diff, false))
             {
                 //5 min cd, party members only, instant effect +4 ticks in 12 secs
@@ -676,7 +703,7 @@ public:
             //WATERsituative2 : cleansing
             //REMOVED CHECKS ARE TOO HEAVY
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_WATER) && TotemTimer[T_WATER] <= diff)
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_WATER) && _totemTimers[T_WATER] <= diff)
             {
                 //WATERmain : manaspring
                 uint32 MSpring = GetSpell(MANA_SPRING_TOTEM_1); //tripple check
@@ -711,11 +738,11 @@ public:
                 }
             }
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_WATER) && TotemTimer[T_WATER] <= diff)
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_WATER) && _totemTimers[T_WATER] <= diff)
             {
                 //WATERlastresort : fireres (2-3 shamans of same level req)
                 uint32 fireRes = GetSpell(FIRE_RESISTANCE_TOTEM_1);
-                if (fireRes && TotemTimer[T_WATER] <= diff && me->IsInCombat() && !IAmFree() &&
+                if (fireRes && _totemTimers[T_WATER] <= diff && me->IsInCombat() && !IAmFree() &&
                     (!(mask & BOT_TOTEM_MASK_RESISTANCE_FIRE) || idMap[FIRE_RESISTANCE_TOTEM_1] < fireRes))
                 {
                     if (doCast(me, fireRes, CotE ? TRIGGERED_CAST_DIRECTLY : TRIGGERED_NONE))
@@ -726,7 +753,7 @@ public:
 
             //AIR
             //AIRsituative1 : grounding
-            if (TotemTimer[T_AIR] <= diff && me->IsInCombat() &&/* !IAmFree() &&*/
+            if (_totemTimers[T_AIR] <= diff && me->IsInCombat() &&/* !IAmFree() &&*/
                 IsSpellReady(GROUNDING_TOTEM_1, diff, false))
             {
                 //grounding 15 sec cd, party members only (and bot and master of course)
@@ -752,14 +779,14 @@ public:
                 }
             }
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_AIR) && TotemTimer[T_AIR] <= diff && me->IsInCombat())
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_AIR) && _totemTimers[T_AIR] <= diff && me->IsInCombat())
             {
                 //AIRmain1 : wrathofair - if windfury is disabled or me and master both casters
                 if (!(mask & BOT_TOTEM_MASK_WRATH_OF_AIR) && GetSpell(WRATH_OF_AIR_TOTEM_1))
                 {
                     bool cast = false;
 
-                    if (!IsMelee() && HasRole(BOT_ROLE_DPS|BOT_ROLE_HEAL) && !IsMeleeClass(master->GetClass()))
+                    if (!IsMelee() && HasRole(BOT_ROLE_DPS|BOT_ROLE_HEAL) && !BotDataMgr::IsMeleeClass(master->GetClass()))
                         cast = true;
                     else if (!GetSpell(WINDFURY_TOTEM_1)) //disabled
                         cast = true;
@@ -776,14 +803,14 @@ public:
                 }
             }
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_AIR) && TotemTimer[T_AIR] <= diff && me->IsInCombat())
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_AIR) && _totemTimers[T_AIR] <= diff && me->IsInCombat())
             {
                 //AIRmain2 : windfury
                 if (!(mask & BOT_TOTEM_MASK_WINDFURY) && GetSpell(WINDFURY_TOTEM_1))
                 {
                     bool cast = false;
 
-                    if ((IsMelee() && HasRole(BOT_ROLE_DPS)) || (!IAmFree() && IsMeleeClass(master->GetClass())))
+                    if ((IsMelee() && HasRole(BOT_ROLE_DPS)) || (!IAmFree() && BotDataMgr::IsMeleeClass(master->GetClass())))
                         cast = true;
                     else if (!GetSpell(WRATH_OF_AIR_TOTEM_1)) //disabled or not available yet
                         cast = true;
@@ -800,7 +827,7 @@ public:
                 }
             }
 
-            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_AIR) && TotemTimer[T_AIR] <= diff && me->IsInCombat())
+            if (!(mask & BOT_TOTEM_MASK_MY_TOTEM_AIR) && _totemTimers[T_AIR] <= diff && me->IsInCombat())
             {
                 //AIRlastresort : natureres (3-4 shamans of same level req)
                 uint32 natureRes = GetSpell(NATURE_RESISTANCE_TOTEM_1);
@@ -850,11 +877,11 @@ public:
                 return;
 
             uint8 tCount = 0;
-            for (Unit::AttackerSet::const_iterator iter = b_attackers.begin(); iter != b_attackers.end(); ++iter)
+            for (Unit const* attacker : b_attackers)
             {
-                if (!(*iter)) continue;
-                if (me->GetDistance((*iter)) > 9) continue;
-                if (me->IsValidAttackTarget(*iter))
+                if (!attacker) continue;
+                if (me->GetDistance(attacker) > 9) continue;
+                if (me->IsValidAttackTarget(attacker))
                 {
                     ++tCount;
                     break;
@@ -870,15 +897,13 @@ public:
 
         void Counter(uint32 diff)
         {
-            if (!IsSpellReady(WIND_SHEAR_1, diff, false) || (HasRole(BOT_ROLE_HEAL) && IsCasting()) || Rand() > 40)
+            if (Rand() > 40)
                 return;
 
-            if (Unit* target = FindCastingTarget(CalcSpellMaxRange(WIND_SHEAR_1), 0, WIND_SHEAR_1))
-            {
-                me->InterruptNonMeleeSpells(false);
-                if (doCast(target, GetSpell(WIND_SHEAR_1)))
-                    return;
-            }
+            if (IsSpellReady(WIND_SHEAR_1, diff, false) && !HasQueuedSpellAction(WIND_SHEAR_1))
+                if (Unit const* target = FindCastingTarget(CalcSpellMaxRange(WIND_SHEAR_1), 0, WIND_SHEAR_1))
+                    if (EnqueueCounterSpellAction(target->GetGUID(), WIND_SHEAR_1, !HasRole(BOT_ROLE_HEAL)))
+                        return;
         }
 
         void CheckShield(uint32 diff)
@@ -1147,21 +1172,9 @@ public:
             ResurrectGroup(GetSpell(ANCESTRAL_SPIRIT_1));
 
             if (mhEnchantExpireTimer > 0 && mhEnchantExpireTimer <= diff)
-            {
-                uint8 slot = TEMP_ENCHANTMENT_SLOT;
-                if (Item* mh = GetEquips(BOT_SLOT_MAINHAND))
-                    if (mh->GetEnchantmentId(EnchantmentSlot(slot)))
-                        for (uint8 i = 0; i != MAX_ITEM_ENCHANTMENT_EFFECTS; ++i)
-                            mh->SetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot*MAX_ENCHANTMENT_OFFSET + i, 0);
-            }
+                RemoveItemClassEnchantment(BOT_SLOT_MAINHAND);
             if (ohEnchantExpireTimer > 0 && ohEnchantExpireTimer <= diff)
-            {
-                uint8 slot = TEMP_ENCHANTMENT_SLOT;
-                if (Item* oh = GetEquips(BOT_SLOT_OFFHAND))
-                    if (oh->GetEnchantmentId(EnchantmentSlot(slot)))
-                        for (uint8 i = 0; i != MAX_ITEM_ENCHANTMENT_EFFECTS; ++i)
-                            oh->SetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot*MAX_ENCHANTMENT_OFFSET + i, 0);
-            }
+                RemoveItemClassEnchantment(BOT_SLOT_OFFHAND);
 
             // Weapon Enchants
             if (me->isMoving())
@@ -1232,7 +1245,7 @@ public:
 
         bool BuffTarget(Unit* target, uint32 /*diff*/) override
         {
-            if (me->IsInCombat() && !master->GetMap()->IsRaid())
+            if ((me->IsInCombat() || !CanDoNonCombatActions()) && !master->GetMap()->IsRaid())
                 return false;
 
             if (target->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING))
@@ -1246,7 +1259,7 @@ public:
                     return true;
                 }
                 //bots don't need water breathing
-                if (GetSpell(WATER_BREATHING_1) && target->GetTypeId() == TYPEID_PLAYER &&
+                if (GetSpell(WATER_BREATHING_1) && target->IsPlayer() &&
                     !target->HasAuraType(SPELL_AURA_WATER_BREATHING) &&
                     doCast(target, GetSpell(WATER_BREATHING_1)))
                 {
@@ -1264,6 +1277,8 @@ public:
 
             static const auto can_affect = [](WorldObject const* o, Unit const* unit)
             {
+                if (!unit->IsAlive())
+                    return false;
                 AuraEffect const* eShield = unit->GetAuraEffect(SPELL_AURA_REDUCE_PUSHBACK, SPELLFAMILY_SHAMAN, 0x0, 0x400, 0x0);
                 return (!eShield || eShield->GetBase()->GetCharges() < 5 || eShield->GetBase()->GetDuration() < 30000) && o->GetDistance(unit) < 40 && (unit->IsInCombat() || !unit->isMoving());
             };
@@ -1276,10 +1291,9 @@ public:
 
                 if (!IAmFree())
                 {
-                    BotMap const* map = master->GetBotMgr()->GetBotMap();
-                    for (BotMap::const_iterator it = map->begin(); it != map->end(); ++it)
+                    for (auto const& [_, bot] : *master->GetBotMgr()->GetBotMap())
                     {
-                        Unit* u = it->second;
+                        Unit* u = bot;
                         if (!u || !u->IsInWorld() || me->GetMap() != u->FindMap() || !u->InSamePhase(me))
                             continue;
                         if (IsTank(u) && can_affect(me, u) && doCast(u, GetSpell(EARTH_SHIELD_1)))
@@ -1298,7 +1312,7 @@ public:
 
                 if (!tanks.empty())
                 {
-                    Unit* target = tanks.size() == 1 ? *tanks.begin() : Trinity::Containers::SelectRandomContainerElement(tanks);
+                    Unit* target = tanks.size() == 1 ? *tanks.begin() : Bcore::Containers::SelectRandomContainerElement(tanks);
                     if (doCast(target, GetSpell(EARTH_SHIELD_1)))
                         return;
                 }
@@ -1358,7 +1372,7 @@ public:
             if (IsSpellReady(NATURES_SWIFTNESS_1, diff, false) && Rand() < 80 &&
                 (me->IsInCombat() || target->IsInCombat()) &&//may just revive
                 hp <= 20 && xppct <= 0 && xphploss > _heals[HEALING_WAVE_1] / 2 &&
-                (target->GetTypeId() == TYPEID_PLAYER || IsTank(target) || target->IsInCombat() || !target->getAttackers().empty()))
+                (target->IsPlayer() || IsTank(target) || target->IsInCombat() || !target->getAttackers().empty()))
             {
                 me->InterruptNonMeleeSpells(false);
                 if (doCast(me, GetSpell(NATURES_SWIFTNESS_1)))
@@ -1426,12 +1440,12 @@ public:
             //Tidal Waves (Lesser Healing Wave crit)
             if (spellInfo->SpellFamilyFlags[0] & 0x80)
                 if (AuraEffect const* eff = me->GetAuraEffect(TIDAL_WAVES_BUFF, 1, me->GetGUID()))
-                    if (eff->IsAffectedOnSpell(spellInfo))
+                    if (eff->IsAffectingSpell(spellInfo))
                         crit_chance += 25.f;
             //Tidal Force
             if (spellInfo->SpellFamilyFlags[0] & 0x1C0)
                 if (AuraEffect const* eff = me->GetAuraEffect(TIDAL_FORCE_BUFF, 0, me->GetGUID()))
-                    if (eff->IsAffectedOnSpell(spellInfo))
+                    if (eff->IsAffectingSpell(spellInfo))
                         crit_chance += 20.f * eff->GetBase()->GetStackAmount();
         }
 
@@ -1497,6 +1511,12 @@ public:
             //Call of Flame (part 2): 6% bonus damage for Lava burst
             if (lvl >= 15 && spellId == GetSpell(LAVA_BURST_1))
                 pctbonus += 0.06f;
+            //Glyph of Lightning Bolt: 4% bonus damage for Lightning Bolt
+            if ((GetSpec() == BOT_SPEC_SHAMAN_ELEMENTAL) && lvl >= 15 && spellId == GetSpell(LIGHTNING_BOLT_1))
+                pctbonus += 0.04f;
+            //Glyph of Lava: 10% bonus damage for Lava Burst
+            if ((GetSpec() == BOT_SPEC_SHAMAN_ELEMENTAL) && lvl >= 66 && spellId == GetSpell(LAVA_BURST_1))
+                pctbonus += 0.10f;
             //Storm, Earth and fire (part 3): 60% bonus damage for Flame Shock (periodic damage in fact but who cares?)
             if ((GetSpec() == BOT_SPEC_SHAMAN_ELEMENTAL) && lvl >= 40 && spellId == GetSpell(FLAME_SHOCK_1))
                 pctbonus += 0.6f;
@@ -1581,7 +1601,7 @@ public:
             //percent mods
             //Clearcasting: -40% mana cost
             if (AuraEffect const* eff = me->GetAuraEffect(ELEMENTAL_FOCUS_BUFF, 0, me->GetGUID()))
-                if (eff->IsAffectedOnSpell(spellInfo))
+                if (eff->IsAffectingSpell(spellInfo))
                     pctbonus += 0.4f;
             //Convection
             if (lvl >= 10 && ((spellInfo->SpellFamilyFlags[0] & 0x90100003) || (spellInfo->SpellFamilyFlags[1] & 0x8001000)))
@@ -1624,7 +1644,7 @@ public:
             //100% mods
             //Nature's Swiftness: -100% cast time
             if (AuraEffect const* eff = me->GetAuraEffect(NATURES_SWIFTNESS_1, 0, me->GetGUID()))
-                if (eff->IsAffectedOnSpell(spellInfo))
+                if (eff->IsAffectingSpell(spellInfo))
                     pctbonus += 1.0f;
 
             //pct mods
@@ -1642,7 +1662,7 @@ public:
             //Tidal Waves (Healing Wave cast time)
             if (spellInfo->SpellFamilyFlags[0] & 0x40)
                 if (AuraEffect const* eff = me->GetAuraEffect(TIDAL_WAVES_BUFF, 0, me->GetGUID()))
-                    if (eff->IsAffectedOnSpell(spellInfo))
+                    if (eff->IsAffectingSpell(spellInfo))
                         pctbonus += 0.3f;
 
             //flat mods
@@ -1661,6 +1681,31 @@ public:
                 timebonus += 400;
 
             casttime = std::max<int32>((float(casttime) * (1.0f - pctbonus)) - timebonus, 0);
+        }
+
+        void ApplyClassSpellNotLoseCastTimeMods(SpellInfo const* spellInfo, int32& delayReduce) const override
+        {
+            uint32 baseId = spellInfo->GetFirstRankSpell()->Id;
+            //SpellSchoolMask schools = spellInfo->GetSchoolMask();
+            uint8 lvl = me->GetLevel();
+            int32 reduceBonus = 0;
+
+            if (lvl >= 20 && (baseId == HEALING_WAVE_1 || baseId == LESSER_HEALING_WAVE_1 || baseId == CHAIN_HEAL_1))
+                reduceBonus += 70;
+
+            if (GetSpec() == BOT_SPEC_SHAMAN_ELEMENTAL && lvl >= 25)
+            {
+                switch (baseId)
+                {
+                    case LIGHTNING_BOLT_1: case CHAIN_LIGHTNING_1: case LAVA_BURST_1: case HEX_1:
+                        reduceBonus += 70;
+                        break;
+                    default:
+                        break;
+                }
+            }
+
+            delayReduce += reduceBonus;
         }
 
         void ApplyClassSpellCooldownMods(SpellInfo const* spellInfo, uint32& cooldown) const override
@@ -1796,31 +1841,31 @@ public:
 
             //Handle Clearcasting
             if (AuraEffect* eff = me->GetAuraEffect(ELEMENTAL_FOCUS_BUFF, 0, me->GetGUID()))
-                if (eff->IsAffectedOnSpell(spellInfo))
+                if (eff->IsAffectingSpell(spellInfo))
                     eff->GetBase()->DropCharge();
             //Handle Tidal Focus
             //Healing Wave (cast time): if full Maelstrom than don't use up charge
             if (MaelstromCount < 5 && (spellInfo->SpellFamilyFlags[0] & 0x40))
                 if (AuraEffect* eff = me->GetAuraEffect(TIDAL_WAVES_BUFF, 0, me->GetGUID()))
-                    if (eff->IsAffectedOnSpell(spellInfo))
+                    if (eff->IsAffectingSpell(spellInfo))
                         eff->GetBase()->DropCharge();
             //Lesser Healing Wave (crit)
             if (spellInfo->SpellFamilyFlags[0] & 0x80)
                 if (AuraEffect* eff = me->GetAuraEffect(TIDAL_WAVES_BUFF, 1, me->GetGUID()))
-                    if (eff->IsAffectedOnSpell(spellInfo))
+                    if (eff->IsAffectingSpell(spellInfo))
                         eff->GetBase()->DropCharge();
 
             //Nature's Swiftness
             if (AuraEffect const* eff = me->GetAuraEffect(NATURES_SWIFTNESS_1, 0, me->GetGUID()))
             {
-                if (eff->IsAffectedOnSpell(spellInfo))
+                if (eff->IsAffectingSpell(spellInfo))
                     me->RemoveAurasDueToSpell(NATURES_SWIFTNESS_1);
             }
 
             //Tidal Force: Handled in Unit::HandleDummyAuraProc(): case 55166:
             //if (spellInfo->SpellFamilyFlags[0] & 0x1C0)
             //    if (AuraEffect const* eff = me->GetAuraEffect(TIDAL_FORCE_BUFF, 0, me->GetGUID()))
-            //        if (eff->IsAffectedOnSpell(spellInfo))
+            //        if (eff->IsAffectingSpell(spellInfo))
             //            me->RemoveAuraFromStack(TIDAL_FORCE_BUFF);
 
             //Shield cd
@@ -1829,49 +1874,48 @@ public:
 
             //autouse totems
             if (baseId == EARTHBIND_TOTEM_1 || baseId == STRENGTH_OF_EARTH_TOTEM_1)
-                TotemTimer[T_EARTH] = 5000;
+                _totemTimers[T_EARTH] = 5000;
             if (baseId == TREMOR_TOTEM_1)
-                TotemTimer[T_EARTH] = 12000;
+                _totemTimers[T_EARTH] = 12000;
             if (baseId == MAGMA_TOTEM_1)
-                TotemTimer[T_FIRE] = 12000;
+                _totemTimers[T_FIRE] = 12000;
             if (baseId == TOTEM_OF_WRATH_1 || baseId == FLAMETONGUE_TOTEM_1)
-                TotemTimer[T_FIRE] = 5000;
+                _totemTimers[T_FIRE] = 5000;
             if (baseId == FROST_RESISTANCE_TOTEM_1)
-                TotemTimer[T_FIRE] = 120000;
+                _totemTimers[T_FIRE] = 120000;
             if (baseId == MANA_TIDE_TOTEM_1)
-                TotemTimer[T_WATER] = 12000;
+                _totemTimers[T_WATER] = 12000;
             if (baseId == MANA_SPRING_TOTEM_1)
-                TotemTimer[T_WATER] = 5000;
+                _totemTimers[T_WATER] = 5000;
             if (baseId == FIRE_RESISTANCE_TOTEM_1)
-                TotemTimer[T_WATER] = 120000;
+                _totemTimers[T_WATER] = 120000;
             if (baseId == GROUNDING_TOTEM_1)
-                TotemTimer[T_AIR] = me->GetLevel() >= 15 ? 13000 : 15000;
+                _totemTimers[T_AIR] = me->GetLevel() >= 15 ? 13000 : 15000;
             if (baseId == WRATH_OF_AIR_TOTEM_1 || baseId == WINDFURY_TOTEM_1)
-                TotemTimer[T_AIR] = 5000;
+                _totemTimers[T_AIR] = 5000;
             if (baseId == NATURE_RESISTANCE_TOTEM_1)
-                TotemTimer[T_AIR] = 120000;
+                _totemTimers[T_AIR] = 120000;
             //other (manual use)
             if (baseId == STONECLAW_TOTEM_1)
-                TotemTimer[T_EARTH] = 15000;
+                _totemTimers[T_EARTH] = 15000;
             if (baseId == STONESKIN_TOTEM_1)
-                TotemTimer[T_EARTH] = 300000;
+                _totemTimers[T_EARTH] = 300000;
             if (baseId == EARTH_ELEMENTAL_TOTEM_1)
-                TotemTimer[T_EARTH] = 120000;
+                _totemTimers[T_EARTH] = 120000;
             if (baseId == SEARING_TOTEM_1)
-                TotemTimer[T_FIRE] = 60000;
+                _totemTimers[T_FIRE] = 60000;
             if (baseId == FIRE_ELEMENTAL_TOTEM_1)
-                TotemTimer[T_FIRE] = 120000;
+                _totemTimers[T_FIRE] = 120000;
             if (baseId == CLEANSING_TOTEM_1)
-                TotemTimer[T_WATER] = 300000;
+                _totemTimers[T_WATER] = 300000;
             if (baseId == HEALING_STREAM_TOTEM_1)
-                TotemTimer[T_WATER] = 300000;
+                _totemTimers[T_WATER] = 300000;
 
             //Totemic Recall totems resummon helper
             if (baseId == TOTEMIC_RECALL_1)
             {
                 TotemsCheckTimer = GC_Timer;
-                for (uint8 i = 0; i != MAX_TOTEMS; ++i)
-                    TotemTimer[i] = 0;
+                _totemTimers = {};
             }
 
             if (maelUseUp)
@@ -1921,7 +1965,7 @@ public:
                 item->SetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot*MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_ID_OFFSET, enchant_id);
                 item->SetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot*MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_DURATION_OFFSET, duration);
                 item->SetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot*MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_CHARGES_OFFSET, charges);
-                ApplyItemBonuses(itemSlot); //RemoveItemBonuses inside
+                ApplyItemEnchantment(item, TEMP_ENCHANTMENT_SLOT, itemSlot);
                 if (itemSlot == BOT_SLOT_MAINHAND)
                     mhEnchantExpireTimer = ITEM_ENCHANTMENT_EXPIRE_TIMER;
                 else if (itemSlot == BOT_SLOT_OFFHAND)
@@ -2017,7 +2061,7 @@ public:
                     if (baseId == CHAIN_LIGHTNING_1)
                     {
                         //Normalize chance
-                        if (urand(1,100) <= (100.f / spell->_effects[0].ChainTarget))
+                        if (urand(1,100) <= (100.f / spell->_effects[0].ChainTargets))
                             me->CastSpell(target, procId, true);
                     }
                 }
@@ -2058,7 +2102,7 @@ public:
 
         uint8 GetPetPositionNumber(Creature const* summon) const override
         {
-            for (uint8 i = 0; i != MAX_WOLVES; ++i)
+            for (auto i : NPCBots::index_array<uint8, MAX_WOLVES>)
                 if (_wolves[i] == summon->GetGUID())
                     return i;
 
@@ -2071,7 +2115,7 @@ public:
 
             uint32 entry = BOT_PET_SPIRIT_WOLF;
 
-            for (uint8 i = 0; i != MAX_WOLVES; ++i)
+            for ([[maybe_unused]] auto i : NPCBots::index_array<uint8, MAX_WOLVES>)
             {
                 //Position pos;
 
@@ -2100,7 +2144,7 @@ public:
             if (summon->GetEntry() == BOT_PET_SPIRIT_WOLF)
             {
                 bool found = false;
-                for (uint8 i = 0; i != MAX_WOLVES; ++i)
+                for (auto i : NPCBots::index_array<uint8, MAX_WOLVES>)
                 {
                     if (!_wolves[i])
                     {
@@ -2111,7 +2155,7 @@ public:
                 }
                 if (!found)
                 {
-                    TC_LOG_ERROR("entities.unit", "Shaman_bot:JustSummoned() wolves array is full");
+                    BOT_LOG_ERROR("entities.unit", "Shaman_bot:JustSummoned() wolves array is full");
                     ASSERT(false);
                 }
             }
@@ -2119,13 +2163,13 @@ public:
 
         void SummonedCreatureDespawn(Creature* summon) override
         {
-            //TC_LOG_ERROR("entities.unit", "SummonedCreatureDespawn: {}'s {}", me->GetName(), summon->GetName());
+            //BOT_LOG_ERROR("entities.unit", "SummonedCreatureDespawn: {}'s {}", me->GetName(), summon->GetName());
             //if (summon == botPet)
             //    botPet = nullptr;
             if (summon->GetEntry() == BOT_PET_SPIRIT_WOLF)
             {
                 //bool found = false;
-                for (uint8 i = 0; i != MAX_WOLVES; ++i)
+                for (auto i : NPCBots::index_array<uint8, MAX_WOLVES>)
                 {
                     if (_wolves[i] == summon->GetGUID())
                     {
@@ -2136,7 +2180,7 @@ public:
                 }
                 //if (!found)
                 //{
-                //    TC_LOG_ERROR("entities.unit", "Shaman_bot:SummonedCreatureDespawn() wolf is not found in array");
+                //    BOT_LOG_ERROR("entities.unit", "Shaman_bot:SummonedCreatureDespawn() wolf is not found in array");
                 //    ASSERT(false);
                 //}
             }
@@ -2144,9 +2188,9 @@ public:
 
         void UnsummonWolves()
         {
-            for (uint8 i = 0; i != MAX_WOLVES; ++i)
+            for (auto i : NPCBots::index_array<uint8, MAX_WOLVES>)
             {
-                if (_wolves[i])
+                if (!_wolves[i].IsEmpty())
                 {
                     if (Unit* wo = ObjectAccessor::GetUnit(*me, _wolves[i]))
                         wo->ToTempSummon()->UnSummon();
@@ -2156,18 +2200,18 @@ public:
             }
         }
 
-        void UnsummonAll() override
+        void UnsummonAll(bool /*savePets*/ = true) override
         {
             UnsummonWolves();
 
-            for (uint8 i = 0; i != MAX_TOTEMS; ++i)
+            for (const auto& [guid, _] : _totems)
             {
-                if (_totems[i].first != ObjectGuid::Empty)
+                if (!guid.IsEmpty())
                 {
-                    Unit* to = ObjectAccessor::GetUnit(*me, _totems[i].first);
+                    Unit* to = ObjectAccessor::GetUnit(*me, guid);
                     if (!to)
                     {
-                        //TC_LOG_ERROR("entities.player", "{} has no totem in slot {} during remove!", me->GetName(), i);
+                        //BOT_LOG_ERROR("entities.player", "{} has no totem in slot {} during remove!", me->GetName(), i);
                         continue;
                     }
                     to->ToTotem()->UnSummon();
@@ -2179,16 +2223,16 @@ public:
         {
             if (!summon)
             {
-                TC_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} received NULL", me->GetName());
+                BOT_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} received NULL", me->GetName());
                 ASSERT(false);
-                //UnsummonAll();
+                //UnsummonAll(false);
                 return;
             }
 
             TempSummon const* totem = summon->ToTempSummon();
             if (!totem || !totem->IsTotem())
             {
-                //TC_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} has despawned summon {} which is not a temp summon or not a totem...", me->GetName(), summon->GetName());
+                //BOT_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} has despawned summon {} which is not a temp summon or not a totem...", me->GetName(), summon->GetName());
                 return;
             }
 
@@ -2200,19 +2244,19 @@ public:
                 case SUMMON_SLOT_TOTEM_WATER:   slot = T_WATER; break;
                 case SUMMON_SLOT_TOTEM_AIR:     slot = T_AIR;   break;
                 default:
-                    TC_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} has despawned totem {} in unknown slot {}", me->GetName(), summon->GetName(), totem->m_Properties->ID);
+                    BOT_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} has despawned totem {} in unknown slot {}", me->GetName(), summon->GetName(), totem->m_Properties->ID);
                     return;
             }
 
             if (_totems[slot].first == ObjectGuid::Empty)
-                TC_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} has despawned totem {} while not having it registered!", me->GetName(), summon->GetName());
+                BOT_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} has despawned totem {} while not having it registered!", me->GetName(), summon->GetName());
             else if (_totems[slot].second._type == BOT_TOTEM_NONE || _totems[slot].second._type >= BOT_TOTEM_END)
-                TC_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} has despawned totem {} with no type assigned!", me->GetName(), summon->GetName());
+                BOT_LOG_ERROR("entities.player", "OnBotDespawn(): Shaman bot {} has despawned totem {} with no type assigned!", me->GetName(), summon->GetName());
 
             //here we reset totem category cd (not totem spell cd) if totem is destroyed
-            //TC_LOG_ERROR("entities.player", "OnBotDespawn(): {} despawned ({} : {})", summon->GetName(), summon->IsAlive() ? "alive" : summon->isDying() ? "justdied" : "unk", (uint32)summon->getDeathState());
+            //BOT_LOG_ERROR("entities.player", "OnBotDespawn(): {} despawned ({} : {})", summon->GetName(), summon->IsAlive() ? "alive" : summon->isDying() ? "justdied" : "unk", (uint32)summon->getDeathState());
             if (!summon->IsAlive()) // alive here means totem is being replaced or unsummoned through other means
-                TotemTimer[slot] = 0;
+                _totemTimers[slot] = 0;
 
             _totems[slot].first = ObjectGuid::Empty;
             _totems[slot].second._type = BOT_TOTEM_NONE;
@@ -2224,7 +2268,7 @@ public:
             TempSummon const* totem = summon->ToTempSummon();
             if (!totem || !totem->IsTotem())
             {
-                //TC_LOG_ERROR("entities.player", "OnBotSummon(): Shaman bot {} has summoned creature {} which is not a temp summon or not a totem...", me->GetName(), summon->GetName());
+                //BOT_LOG_ERROR("entities.player", "OnBotSummon(): Shaman bot {} has summoned creature {} which is not a temp summon or not a totem...", me->GetName(), summon->GetName());
                 return;
             }
 
@@ -2236,13 +2280,13 @@ public:
                 case SUMMON_SLOT_TOTEM_WATER:   slot = T_WATER; break;
                 case SUMMON_SLOT_TOTEM_AIR:     slot = T_AIR;   break;
                 default:
-                    TC_LOG_ERROR("entities.player", "OnBotSummon(): Shaman bot {} has summoned totem {} with unknown type {}", me->GetName(), summon->GetName(), totem->m_Properties->ID);
+                    BOT_LOG_ERROR("entities.player", "OnBotSummon(): Shaman bot {} has summoned totem {} with unknown type {}", me->GetName(), summon->GetName(), totem->m_Properties->ID);
                     return;
             }
 
             //Unsummon current totem
             ObjectGuid curTotemGUID = _totems[slot].first;
-            if (curTotemGUID)
+            if (!curTotemGUID.IsEmpty())
             {
                 Unit* curTotem = ObjectAccessor::GetUnit(*me, curTotemGUID);
                 if (curTotem)
@@ -2262,7 +2306,7 @@ public:
             //{
             //    std::ostringstream msg;
             //    msg << "Summoned " << summon->GetName() << " by basespell: " << createSpell;
-            //    BotWhisper(msg.str().c_str());
+            //    BotWhisper(msg.view());
             //}
             uint32 btype;
             switch (createSpell)
@@ -2291,18 +2335,18 @@ public:
                 case TOTEM_OF_WRATH_1:          btype = BOT_TOTEM_WRATH;                break;
                 default:
                 {
-                    TC_LOG_ERROR("scripts", "Unknown totem create spell {}!", createSpell);
+                    BOT_LOG_ERROR("scripts", "Unknown totem create spell {}!", createSpell);
                     btype = BOT_TOTEM_NONE;
                     break;
                 }
             }
             _totems[slot].first = summon->GetGUID();
             _totems[slot].second._pos.Relocate(*summon);
-            _totems[slot].second._effradius = !((1<<btype) & BOT_TOTEM_MASK_SUMMONS) ? radius : SIZE_OF_GRIDS;
+            _totems[slot].second._effradius = !((1u<<btype) & BOT_TOTEM_MASK_SUMMONS) ? radius : SIZE_OF_GRIDS;
             _totems[slot].second._type = btype;
             me->m_SummonSlot[slot+1] = _totems[slot].first; //needed for scripts handlers
 
-            //TC_LOG_ERROR("entities.player", "shaman bot: summoned {} (type {}) at x={}, y={}, z={}",
+            //BOT_LOG_ERROR("entities.player", "shaman bot: summoned {} (type {}) at x={}, y={}, z={}",
             //    summon->GetName(), slot + 1, _totems[slot].second.pos.GetPositionX(), _totems[slot].second.pos.GetPositionY(), _totems[slot].second.pos.GetPositionZ());
 
             //TODO: gets overriden in Spell::EffectSummonType (end)
@@ -2313,7 +2357,7 @@ public:
             summon->SetPvP(me->IsPvP());
             summon->SetOwnerGUID(master->GetGUID());
             summon->SetControlledByPlayer(!IAmFree());
-            summon->SetUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED);
+            //summon->SetUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED);
             // totem will claim master's summon slot
             // free it to avoid conflicts with other shaman bots and master
             // if master is a shaman his totem will despawn
@@ -2346,9 +2390,9 @@ public:
                     return needChooseMHEnchant;
                 case BOTAI_MISC_ENCHANT_IS_AUTO_OH:
                     return needChooseOHEnchant;
-                case BOTAI_MISC_ENCHANT_CAN_EXPIRE_MH:
+                case BOTAI_MISC_ENCHANT_TIMER_MH:
                     return mhEnchantExpireTimer;
-                case BOTAI_MISC_ENCHANT_CAN_EXPIRE_OH:
+                case BOTAI_MISC_ENCHANT_TIMER_OH:
                     return ohEnchantExpireTimer;
                 case BOTAI_MISC_ENCHANT_CURRENT_MH:
                     return mhEnchant;
@@ -2375,34 +2419,41 @@ public:
         {
             switch (data)
             {
-                case BOTAI_MISC_ENCHANT_CAN_EXPIRE_MH:
-                    if (value)
-                        mhEnchantExpireTimer = 0;
+                case BOTAI_MISC_ENCHANT_IS_AUTO_MH:
+                    needChooseMHEnchant = bool(value);
                     break;
-                case BOTAI_MISC_ENCHANT_CAN_EXPIRE_OH:
-                    if (value)
-                        ohEnchantExpireTimer = 0;
+                case BOTAI_MISC_ENCHANT_IS_AUTO_OH:
+                    needChooseOHEnchant = bool(value);
+                    break;
+                case BOTAI_MISC_ENCHANT_TIMER_MH:
+                    if (value == 0)
+                        mhEnchantExpireTimer = value;
+                    break;
+                case BOTAI_MISC_ENCHANT_TIMER_OH:
+                    if (value == 0)
+                        ohEnchantExpireTimer = value;
                     break;
                 case BOTAI_MISC_ENCHANT_CURRENT_MH:
                     mhEnchant = value;
-                    needChooseMHEnchant = value ? false : true;
+                    SetAIMiscValue(BOTAI_MISC_ENCHANT_IS_AUTO_MH, value ? false : true);
                     break;
                 case BOTAI_MISC_ENCHANT_CURRENT_OH:
                     ohEnchant = value;
-                    needChooseOHEnchant = value ? false : true;
+                    SetAIMiscValue(BOTAI_MISC_ENCHANT_IS_AUTO_OH, value ? false : true);
                     break;
                 default:
                     break;
             }
+
+            bot_ai::SetAIMiscValue(data, value);
         }
 
         void Reset() override
         {
-            UnsummonAll();
-            for (uint8 i = 0; i != MAX_WOLVES; ++i)
-                _wolves[i] = ObjectGuid::Empty;
-            for (uint8 i = 0; i != MAX_TOTEMS; ++i)
-                TotemTimer[i] = 0;
+            UnsummonAll(false);
+
+            _wolves = {};
+            _totemTimers = {};
 
             removeShapeshiftForm();
 
@@ -2420,22 +2471,17 @@ public:
             Earthy = false;
             maelUseUp = false;
 
-            mhEnchantExpireTimer = 1;
-            ohEnchantExpireTimer = 1;
+            mhEnchantExpireTimer = std::min<uint32>(mhEnchantExpireTimer, 1);
+            ohEnchantExpireTimer = std::min<uint32>(ohEnchantExpireTimer, 1);
 
             DefaultInit();
-
-            mhEnchant = 0;
-            ohEnchant = 0;
-            needChooseMHEnchant = true;
-            needChooseOHEnchant = true;
         }
 
         void ReduceCD(uint32 diff) override
         {
-            for (uint8 i = 0; i != MAX_TOTEMS; ++i)
-                if (TotemTimer[i] > diff)
-                    TotemTimer[i] -= diff;
+            for (auto& ttimer : _totemTimers)
+                if (ttimer > diff)
+                    ttimer -= diff;
 
             if (TotemsCheckTimer > diff)        TotemsCheckTimer -= diff;
 
@@ -2714,20 +2760,11 @@ public:
         }
 
     private:
-        //Totem system
-        struct BotTotemParam
-        {
-            BotTotemParam() : _effradius(0.f) {}
-            uint32 _type;
-            Position _pos;
-            float _effradius;
-        };
-
-        typedef std::pair<ObjectGuid /*guid*/, BotTotemParam /*param*/> BotTotem;
-        BotTotem _totems[MAX_TOTEMS];
-        uint32 TotemTimer[MAX_TOTEMS];
+        using BotTotem = std::pair<ObjectGuid /*guid*/, BotTotemParam /*param*/>;
+        std::array<BotTotem, MAX_TOTEMS> _totems{};
+        std::array<uint32, MAX_TOTEMS> _totemTimers{};
         //Wolves
-        ObjectGuid _wolves[MAX_WOLVES];
+        std::array<ObjectGuid, MAX_WOLVES> _wolves{};
         //Spells
         uint32 CURE_TOXINS;
         //Timers
@@ -2740,7 +2777,9 @@ public:
         uint32 mhEnchant, ohEnchant;
         bool needChooseMHEnchant, needChooseOHEnchant;
 
-        typedef std::unordered_map<uint32 /*baseId*/, int32 /*amount*/> HealMap;
+        bool canTremor;
+
+        using HealMap = std::unordered_map<uint32 /*baseId*/, int32 /*amount*/>;
         HealMap _heals;
 
         uint32 _getTotemsMask(std::map<uint32 /*type*/, uint32 /*curId*/>& idMap) const
@@ -2752,19 +2791,18 @@ public:
             uint32 baseId;
             bool isTotem;
             int8 mytype = -1;
-            Unit::AuraApplicationMap const& aurapps = me->GetAppliedAuras();
-            for (Unit::AuraApplicationMap::const_iterator itr = aurapps.begin(); itr != aurapps.end(); ++itr)
+            for (auto const& [_, auraApp] : me->GetAppliedAuras())
             {
                 //from totem aura extract base spell it could be summoned by
-                if (itr->second->GetBase()->GetType() != UNIT_AURA_TYPE) continue;
-                cre = itr->second->GetBase()->GetUnitOwner();
+                if (auraApp->GetBase()->GetType() != UNIT_AURA_TYPE) continue;
+                cre = auraApp->GetBase()->GetUnitOwner();
                 //DEBUG
                 //uint32 base = cre->GetUInt32Value(UNIT_CREATED_BY_SPELL);
                 //if (base)
                 //    baseId = sSpellMgr->GetSpellInfo(base)->GetFirstRankSpell()->Id;
                 //if (target->GetEntry() == 70025 && cre->GetGUID() != me->GetGUID())
                 //{
-                //    TC_LOG_ERROR("spells","totemMask: unit {}, {} ({}), owner {} (crSp {}, base {}), istotem {}", target->GetName(),
+                //    BOT_LOG_ERROR("spells","totemMask: unit {}, {} ({}), owner {} (crSp {}, base {}), istotem {}", target->GetName(),
                 //        itr->second->GetBase()->GetSpellInfo()->SpellName[0], itr->second->GetBase()->GetId(),
                 //        cre ? cre->GetName() : "unk", base, baseId, uint32(cre->IsTotem()));
                 //}
@@ -2806,9 +2844,9 @@ public:
                 if (isTotem)
                 {
                     idMap[baseId] = sumonSpell;
-                    for (uint8 i = 0; i != MAX_TOTEMS; ++i)
+                    for (auto i : NPCBots::index_array<uint8, MAX_TOTEMS>)
                     {
-                        if (itr->second->GetBase()->GetCasterGUID() == me->m_SummonSlot[i+1])
+                        if (auraApp->GetBase()->GetCasterGUID() == me->m_SummonSlot[i+1])
                         {
                             //mask |= BOT_TOTEM_MASK_MY_TOTEM;
                             switch (mytype)

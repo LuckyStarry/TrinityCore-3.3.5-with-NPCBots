@@ -252,15 +252,15 @@ public:
                 std::list<Unit*> targets;
                 if (petOwner->GetBotAI()->HasRole(BOT_ROLE_DPS) && !is_full && !expired)
                 {
-                    Trinity::AnyUnfriendlyUnitInObjectRangeCheck check(petOwner, petOwner, LOCUST_SWARM_EFFECTIVE_RADIUS);
-                    Trinity::UnitListSearcher searcher(petOwner, targets, check);
+                    Bcore::AnyUnfriendlyUnitInObjectRangeCheck check(petOwner, petOwner, LOCUST_SWARM_EFFECTIVE_RADIUS);
+                    Bcore::UnitListSearcher searcher(petOwner, targets, check);
                     Cell::VisitAllObjects(petOwner, searcher, LOCUST_SWARM_EFFECTIVE_RADIUS);
 
-                    targets.remove_if([poguid = petOwner->GetGUID(), combat = petOwner->IsInCombat(), max_attackers = _attackers](Unit const* unit) {
+                    std::erase_if(targets, [poguid = petOwner->GetGUID(), combat = petOwner->IsInCombat(), max_attackers = _attackers](Unit const* unit) {
                         Unit::AttackerSet const& attackers = unit->getAttackers();
                         if (!(unit->IsInCombat() || (combat && !attackers.empty())))
                             return true;
-                        return max_attackers <= std::count_if(std::cbegin(attackers), std::cend(attackers), [oguid = poguid](Unit const* attacker) {
+                        return max_attackers <= std::ranges::count_if(attackers, [oguid = poguid](Unit const* attacker) {
                             return attacker->GetEntry() == BOT_PET_LOCUST_SWARM && attacker->GetOwnerGUID() == oguid;
                         });
                     });
@@ -268,7 +268,7 @@ public:
 
                 if (!targets.empty())
                 {
-                    opponent = targets.size() == 1 ? targets.front() : Trinity::Containers::SelectRandomContainerElement(targets);
+                    opponent = targets.size() == 1 ? targets.front() : Bcore::Containers::SelectRandomContainerElement(targets);
                     me->Attack(opponent, false);
                     me->GetMotionMaster()->MoveChase(opponent);
                 }

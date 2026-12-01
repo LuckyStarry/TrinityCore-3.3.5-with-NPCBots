@@ -46,18 +46,9 @@ enum DreadlordSpecial
     IMMOLATION              = 39007
 };
 
-static const uint32 Dreadlord_spells_damage_arr[] =
-{ CARRION_SWARM_1, INFERNO_1 };
-
-static const uint32 Dreadlord_spells_cc_arr[] =
-{ SLEEP_1 };
-
-static const uint32 Dreadlord_spells_support_arr[] =
-{ INFERNO_1 };
-
-static const std::vector<uint32> Dreadlord_spells_damage(FROM_ARRAY(Dreadlord_spells_damage_arr));
-static const std::vector<uint32> Dreadlord_spells_cc(FROM_ARRAY(Dreadlord_spells_cc_arr));
-static const std::vector<uint32> Dreadlord_spells_support(FROM_ARRAY(Dreadlord_spells_support_arr));
+static const std::vector<uint32> Dreadlord_spells_damage{ CARRION_SWARM_1, INFERNO_1 };
+static const std::vector<uint32> Dreadlord_spells_cc{ SLEEP_1 };
+static const std::vector<uint32> Dreadlord_spells_support{ INFERNO_1 };
 
 class dreadlord_bot : public CreatureScript
 {
@@ -108,7 +99,6 @@ public:
             private:
                 Creature const* _bot;
                 Position const* _pos;
-                DelayedPetSpawnEvent(DelayedPetSpawnEvent const&);
         };
 
     public:
@@ -154,7 +144,7 @@ public:
         void KilledUnit(Unit* u) override { bot_ai::KilledUnit(u); }
         void EnterEvadeMode(EvadeReason why = EVADE_REASON_OTHER) override { bot_ai::EnterEvadeMode(why); }
         void MoveInLineOfSight(Unit* u) override { bot_ai::MoveInLineOfSight(u); }
-        void JustDied(Unit* u) override { UnsummonAll(); bot_ai::JustDied(u); }
+        void JustDied(Unit* u) override { UnsummonAll(false); bot_ai::JustDied(u); }
         void DoNonCombatActions(uint32 /*diff*/) { }
 
         void CheckAura(uint32 diff)
@@ -316,7 +306,7 @@ public:
                 pctbonus *= 2.f;
 
             if (baseId == CARRION_SWARM_1)
-                fdamage += me->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_MAGIC) * (spellInfo->_effects[0].BonusMultiplier - 1.f) * me->CalculateDefaultCoefficient(spellInfo, SPELL_DIRECT_DAMAGE) * me->CalculateSpellpowerCoefficientLevelPenalty(spellInfo);
+                fdamage += me->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_MAGIC) * (spellInfo->_effects[0].BonusCoefficient - 1.f) * me->CalculateDefaultCoefficient(spellInfo, SPELL_DIRECT_DAMAGE) * me->CalculateSpellpowerCoefficientLevelPenalty(spellInfo);
 
             damage = int32(fdamage * pctbonus);
         }
@@ -363,7 +353,7 @@ public:
             if (damage && victim != me && spellInfo && spellInfo->GetFirstRankSpell()->Id == CARRION_SWARM_1)
             {
                 int32 basepoints0 = std::min<uint32>(damage, victim->GetHealth());
-                //TC_LOG_ERROR("entities.unit", "OnBotDamageDealt(drl): {} on {} base val {} ({}),",
+                //BOT_LOG_ERROR("entities.unit", "OnBotDamageDealt(drl): {} on {} base val {} ({}),",
                 //    me->GetName(), victim->GetName(), int32(damage), spellInfo->SpellName[0]);
                 CastSpellExtraArgs args(true);
                 args.AddSpellBP0(basepoints0);
@@ -380,18 +370,16 @@ public:
         {
             if (damage)
             {
-                BotSpellMap const& spells = GetSpellMap();
-                for (BotSpellMap::const_iterator itr = spells.begin(); itr != spells.end(); ++itr)
+                for (auto& [rank1_id, spell] : GetSpellMap())
                 {
                     //not affected if pet is alive
-                    if (botPet && itr->first == INFERNO_1)
+                    if (botPet && rank1_id == INFERNO_1)
                         continue;
 
-                    uint32& cooldown = itr->second->cooldown;
-                    if (!cooldown)
+                    if (!spell.cooldown)
                         continue;
 
-                    cooldown = cooldown > DAMAGE_CD_REDUCTION ? cooldown - DAMAGE_CD_REDUCTION : 0;
+                    spell.cooldown = spell.cooldown > DAMAGE_CD_REDUCTION ? spell.cooldown - DAMAGE_CD_REDUCTION : 0;
                 }
             }
 
@@ -412,7 +400,7 @@ public:
         void SummonBotPet(Position const* sPos)
         {
             if (botPet)
-                UnsummonAll();
+                UnsummonAll(false);
 
             uint32 entry = BOT_PET_INFERNAL;
 
@@ -452,10 +440,9 @@ public:
             botPet = myPet;
         }
 
-        void UnsummonAll() override
+        void UnsummonAll(bool savePets = true) override
         {
-            if (botPet)
-                botPet->ToTempSummon()->UnSummon();
+            UnsummonPet(savePets);
         }
 
         void SummonedCreatureDies(Creature* /*summon*/, Unit* /*killer*/) override
@@ -464,7 +451,7 @@ public:
 
         void SummonedCreatureDespawn(Creature* summon) override
         {
-            //TC_LOG_ERROR("entities.unit", "SummonedCreatureDespawn: {}'s {}", me->GetName(), summon->GetName());
+            //BOT_LOG_ERROR("entities.unit", "SummonedCreatureDespawn: {}'s {}", me->GetName(), summon->GetName());
             if (summon == botPet)
                 botPet = nullptr;
         }
